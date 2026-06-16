@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Flappy Human</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{
+    background:#000;
+    display:flex;align-items:center;justify-content:center;
+    min-height:100vh;overflow:hidden;
+    image-rendering:pixelated;
+  }
+  #wrap{position:relative;width:400px;height:600px;flex-shrink:0}
+  canvas{display:block;image-rendering:pixelated;image-rendering:crisp-edges;
+    box-shadow:0 0 0 4px #fff,0 0 0 8px #4400cc,0 0 50px #6600ffaa}
+  #sc{
+    position:absolute;top:14px;left:50%;transform:translateX(-50%);
+    font-family:'Press Start 2P',monospace;font-size:22px;color:#fff;
+    text-shadow:3px 3px 0 #5500cc,6px 6px 0 #110022;
+    display:none;pointer-events:none;white-space:nowrap;
+  }
+  #crt{
+    position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;
+    background:repeating-linear-gradient(0deg,transparent,transparent 3px,rgba(0,0,0,0.12) 3px,rgba(0,0,0,0.12) 4px);
+  }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c" width="400" height="600"></canvas>
+  <div id="sc">0</div>
+  <div id="crt"></div>
+</div>
+<script>
+/* ═══════════════════════════════════════════════════
+   FLAPPY HUMAN  —  Pixel Art Edition
+   ═══════════════════════════════════════════════════ */
+const canvas = document.getElementById('c');
+const ctx    = canvas.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+const W = 400, H = 600, P = 4; // P = pixel size
+
+/* ── palette ── */
+const K = {
+  sky0:'#080018',sky1:'#120030',sky2:'#1e0048',
+  star:'#ffffff',starD:'#7755aa',
+  cloud:'#3a1d6e',
+  g0:'#08001a',g1:'#3300aa',g2:'#1a0055',g3:'#0a001a',
+  pipe0:'#006622',pipe1:'#00aa44',pipe2:'#00dd55',pipeH:'#66ffaa',pipeD:'#003311',
+  /* character */
+  sk:'#ffcc88',sk2:'#cc8844',sk3:'#995500',  /* skin light/mid/dark */
+  hr:'#111100',hr2:'#332200',                  /* hair */
+  sh:'#2244ee',sh2:'#1133bb',shH:'#4466ff',   /* shirt */
+  pt:'#112244',pt2:'#0a1833',                  /* pants */
+  bo:'#111111',bo2:'#222200',                  /* boot */
+  wg:'#ffcc00',wg2:'#ff8800',wgD:'#994400',wgL:'#ffee88', /* wing */
+  ew:'#ffffff',ep:'#000000',es:'#99ccff',      /* eye white/pupil/shine */
+  mo:'#cc2200',mo2:'#ff5500',                  /* mouth */
+};
+
+/* ════════════════════════════════════════════════
+   SPRITE  —  pure bitmap, 16 × 26 pixel grid
+   Each row is a string of 16 chars, char → color key
+   Space = transparent
+   We define two wing rows (up/down) appended above body
+   ════════════════════════════════════════════════ */
+
+/* color map: single char → palette key */
+const CM = {
+  'S':K.sk, 'M':K.sk2, 'D':K.sk3,
+  'H':K.hr, 'h':K.hr2,
+  'B':K.sh, 'b':K.sh2, 'L':K.shH,
+  'P':K.pt, 'p':K.pt2,
+  'O':K.bo, 'o':K.bo2,
+  'W':K.wg, 'w':K.wg2, 'd':K.wgD, 'l':K.wgL,
+  'E':K.ew, 'e':K.ep, 'z':K.es,
+  'R':K.mo, 'r':K.mo2,
+};
+
+/* 
+  BODY sprite  (16 wide × 20 tall)
+  row 0 = top of hair spikes
+  anchor point (player center) = row 10, col 7 (0-indexed)
+*/
+const BODY_ROWS = [
+  '  H HH H H     ',  //  0  hair spikes
+  ' HHHhHHHhHH    ',  //  1  hair top
+  ' HHHhHHHhHH    ',  //  2  hair
+  ' HHSSSSsSSH    ',  //  3  forehead (H wraps face sides)
+  ' HSEESSEESH    ',  //  4  eyes row A (whites)
+  ' HSEeZSeZSH    ',  //  5  eyes row B (pupils+shine)
+  ' HSSSSSsSSH    ',  //  6  nose area
+  ' HSSRrRSSSH    ',  //  7  mouth
+  ' HSSSSSsSSH    ',  //  8  chin
+  '   SSSsMM      ',  //  9  neck
+  '  LBBBBBBD     ',  // 10  shirt top  ← anchor row
+  '  LBBBBBBbD    ',  // 11  shirt mid
+  ' SLBBBBBBbDS   ',  // 12  shirt wide + arm stubs
+  ' SLBBBBBBbDS   ',  // 13  shirt wide
+  ' SMMMMMMMMmS   ',  // 14  belt area skin/transition
+  '  PPPPPPPpp    ',  // 15  pants top
+  '  PPPppPPpp    ',  // 16  pants
+  ' PPP  Pppp     ',  // 17  legs split
+  ' PPP  Pppp     ',  // 18  legs
+  ' OOO  Oooo     ',  // 19  boots
+];
+
+/* WING sprites — two frames (up / down), 10 wide × 6 tall each
+   drawn to the LEFT of col 0 offset by -10, and mirrored right */
+const WING_UP = [
+  '  ddwwWWll',
+  ' dwwWWWlll',
+  'dwWWWWlll ',
+  'wWWWlll   ',
+  ' Wlll     ',
+  '  l       ',
+];
+const WING_DOWN = [
+  '  l       ',
+  ' Wlll     ',
+  'wWWWlll   ',
+  'dwWWWWlll ',
+  ' dwwWWWlll',
+  '  ddwwWWll',
+];
+
+/* dead-face overlay — replaces rows 4-7 */
+const DEAD_FACE = [
+  ' HSeS SeS H    ',  // eyes row A (whites but X coming)
+  ' HSeSSeSe H    ',  // eyes X pupils
+  ' HSSSSSsSSH    ',  // nose
+  ' HSSSdSSSHH    ',  // sad mouth
+];
+
+/* ── sprite renderer ── */
+function drawSprite(rows, x0, y0, colMap) {
+  rows.forEach((row, ry) => {
+    for (let cx = 0; cx < row.length; cx++) {
+      const ch = row[cx];
+      if (ch === ' ') continue;
+      const col = colMap[ch];
+      if (!col) continue;
+      ctx.fillStyle = col;
+      ctx.fillRect(x0 + cx * P, y0 + ry * P, P, P);
+    }
+  });
+}
+
+/* draw character: px,py = center of sprite anchor (row10,col7) */
+function drawHuman(px, py, wingFrame, alive) {
+  /* pixel-snap */
+  const ox = Math.round(px / P) * P - 7 * P;   // left edge of 16-wide sprite
+  const oy = Math.round(py / P) * P - 10 * P;  // top edge (row 0)
+
+  /* ── wings ── */
+  const wRows = wingFrame < 0.5 ? WING_UP : WING_DOWN;
+  const wCols = CM;
+  const WING_W = 10;
+
+  /* left wing: mirror horizontally, placed left of sprite */
+  wRows.forEach((row, ry) => {
+    const rev = row.split('').reverse().join('');
+    for (let cx = 0; cx < rev.length; cx++) {
+      const ch = rev[cx];
+      if (ch === ' ') continue;
+      const col = wCols[ch]; if (!col) continue;
+      ctx.fillStyle = col;
+      /* left wing starts at ox - WING_W*P */
+      ctx.fillRect(ox - (WING_W - cx) * P, oy + (5 + ry) * P, P, P);
+    }
+  });
+
+  /* right wing: placed right of sprite */
+  wRows.forEach((row, ry) => {
+    for (let cx = 0; cx < row.length; cx++) {
+      const ch = row[cx];
+      if (ch === ' ') continue;
+      const col = wCols[ch]; if (!col) continue;
+      ctx.fillStyle = col;
+      ctx.fillRect(ox + 16 * P + cx * P, oy + (5 + ry) * P, P, P);
+    }
+  });
+
+  /* ── body ── */
+  let bodyRows = [...BODY_ROWS];
+  if (!alive) {
+    bodyRows[4] = DEAD_FACE[0];
+    bodyRows[5] = DEAD_FACE[1];
+    bodyRows[6] = DEAD_FACE[2];
+    bodyRows[7] = DEAD_FACE[3];
+  }
+  drawSprite(bodyRows, ox, oy, CM);
+
+  /* X eyes on dead */
+  if (!alive) {
+    const ex1 = ox + 2 * P, ex2 = ox + 7 * P;
+    const ey  = oy + 4 * P;
+    ctx.fillStyle = K.ep;
+    /* left X */
+    ctx.fillRect(ex1,      ey,      P, P);
+    ctx.fillRect(ex1+P,    ey+P,    P, P);
+    ctx.fillRect(ex1,      ey+P,    P, P);
+    ctx.fillRect(ex1+P,    ey,      P, P);
+    /* right X */
+    ctx.fillRect(ex2,      ey,      P, P);
+    ctx.fillRect(ex2+P,    ey+P,    P, P);
+    ctx.fillRect(ex2,      ey+P,    P, P);
+    ctx.fillRect(ex2+P,    ey,      P, P);
+    /* sad mouth arc */
+    ctx.fillStyle = K.mo;
+    ctx.fillRect(ox + 2*P, oy+8*P,  P, P);
+    ctx.fillRect(ox + 3*P, oy+7*P,  3*P, P);
+    ctx.fillRect(ox + 6*P, oy+8*P,  P, P);
+  }
+}
+
+/* ════════════════════════════════════════════════
+   GAME STATE
+   ════════════════════════════════════════════════ */
+let state = 'menu'; // menu | playing | dead
+let score = 0, best = 0, frame = 0, deathTime = 0;
+let pipes = [], stars = [], clouds = [], particles = [];
+
+const GRAVITY  = 0.42;
+const JUMP     = -8.4;
+const PIPE_W   = 52;
+const GAP      = 158;
+const PIPE_SPD = 2.7;
+
+/* player.x/y = visual+hitbox center */
+const player = { x:88, y:280, vy:0, alive:true, wingT:0 };
+/* tight hitbox: 12px half-width (body only), 14px half-height (torso) */
+const HW = 10, HH = 14;
+
+/* ── stars ── */
+for (let i = 0; i < 65; i++) stars.push({
+  x: Math.floor(Math.random()*W/P)*P,
+  y: Math.floor(Math.random()*(H*0.7)/P)*P,
+  sz: Math.random() < 0.25 ? 2 : 1,
+  ph: Math.random()*Math.PI*2,
+  sp: 0.025 + Math.random()*0.04
+});
+
+/* ── clouds ── */
+const CSHAPES = [
+  [[0,1,1,0],[1,1,1,1],[1,1,1,1]],
+  [[0,1,1,1,0],[1,1,1,1,1],[1,1,1,1,1],[0,1,1,1,0]],
+  [[1,1,0],[1,1,1],[1,1,1]],
+  [[0,1,1,1],[1,1,1,1],[1,1,1,0]],
+];
+for (let i = 0; i < 5; i++) clouds.push({
+  x: Math.random()*W, y:40+Math.random()*120,
+  sh: CSHAPES[i%CSHAPES.length],
+  sp: 0.25+Math.random()*0.3,
+  sz: 8+Math.floor(Math.random()*10)
+});
+
+/* ════════════════════════════════════════════════
+   BACKGROUND DRAW
+   ════════════════════════════════════════════════ */
+function drawSky() {
+  ctx.fillStyle=K.sky0; ctx.fillRect(0,0,W,H*0.28);
+  ctx.fillStyle=K.sky1; ctx.fillRect(0,H*0.28,W,H*0.38);
+  ctx.fillStyle=K.sky2; ctx.fillRect(0,H*0.66,W,H*0.34);
+}
+function drawStars() {
+  stars.forEach(s => {
+    s.ph += s.sp;
+    ctx.fillStyle = Math.sin(s.ph) > 0.2 ? K.star : K.starD;
+    ctx.fillRect(s.x, s.y, s.sz*P, s.sz*P);
+  });
+}
+function drawClouds() {
+  clouds.forEach(c => {
+    c.x -= c.sp;
+    if (c.x < -c.sh[0].length*c.sz) c.x = W+10;
+    c.sh.forEach((row,ry) => row.forEach((v,rx) => {
+      if (!v) return;
+      ctx.fillStyle = K.cloud;
+      ctx.fillRect(Math.round(c.x)+rx*c.sz, Math.round(c.y)+ry*c.sz, c.sz, c.sz);
+    }));
+  });
+}
+let gOff = 0;
+function drawGround() {
+  gOff = (gOff + PIPE_SPD) % 32;
+  ctx.fillStyle='#06000f'; ctx.fillRect(0,H-48,W,48);
+  ctx.fillStyle='#3300aa'; ctx.fillRect(0,H-48,W,6);
+  ctx.fillStyle='#5500cc'; ctx.fillRect(0,H-48,W,3);
+  ctx.fillStyle='#1a0044';
+  for (let x=-gOff;x<W;x+=32) {
+    ctx.fillRect(x,H-42,15,7);
+    ctx.fillRect(x+16,H-35,15,7);
+  }
+  ctx.fillStyle='#0d0022';
+  for (let x=-gOff+8;x<W;x+=32) ctx.fillRect(x,H-22,15,4);
+}
+
+/* ════════════════════════════════════════════════
+   PIPES
+   ════════════════════════════════════════════════ */
+function drawPipe(px2, topH, botY) {
+  const x=px2, pw=PIPE_W, CE=10, CH=16;
+  /* top body */
+  ctx.fillStyle=K.pipe0; ctx.fillRect(x,0,pw,topH-CH);
+  ctx.fillStyle=K.pipe1; ctx.fillRect(x+4,0,pw-8,topH-CH);
+  ctx.fillStyle=K.pipeH; ctx.fillRect(x+6,0,4,topH-CH);
+  ctx.fillStyle=K.pipeD; ctx.fillRect(x,0,4,topH-CH);
+  ctx.fillStyle=K.pipeD; ctx.fillRect(x+pw-4,0,4,topH-CH);
+  /* top cap */
+  ctx.fillStyle=K.pipeD; ctx.fillRect(x-CE,topH-CH,pw+CE*2,CH);
+  ctx.fillStyle=K.pipe1; ctx.fillRect(x-CE+4,topH-CH+4,pw+CE*2-8,CH-8);
+  ctx.fillStyle=K.pipeH; ctx.fillRect(x-CE+6,topH-CH+4,5,CH-8);
+  ctx.fillStyle=K.pipeD; ctx.fillRect(x-CE,topH-CH,pw+CE*2,4);
+  ctx.fillStyle=K.pipeD; ctx.fillRect(x-CE,topH-CH,4,CH);
+  ctx.fillStyle=K.pipeD; ctx.fillRect(x-CE+pw+CE*2-4,topH-CH,4,CH);
+  /* bot body */
+  const bS=botY+CH, bH=H-bS-48;
+  ctx.fillStyle=K.pipe0; ctx.fillRect(x,bS,pw,bH);
+  ctx.fillStyle=K.pipe1; ctx.fillRect(x+4,bS,pw-8,bH);
+  ctx.fillStyle=K.pipeH; ctx.fillRect(x+6,bS,4,bH);
+  ctx.fillStyle=K.pipeD; ctx.fillRect(x,bS,4,bH);
+  ctx.fillStyle=K.pipeD; ctx.fillRect(x+pw-4,bS,4,bH);
+  /* bot cap */
+  ctx.fillStyle=K.pipeD; ctx.fillRect(x-CE,botY,pw+CE*2,CH);
+  ctx.fillStyle=K.pipe1; ctx.fillRect(x-CE+4,botY+4,pw+CE*2-8,CH-8);
+  ctx.fillStyle=K.pipeH; ctx.fillRect(x-CE+6,botY+4,5,CH-8);
+  ctx.fillStyle=K.pipeD; ctx.fillRect(x-CE,botY+CH-4,pw+CE*2,4);
+  ctx.fillStyle=K.pipeD; ctx.fillRect(x-CE,botY,4,CH);
+  ctx.fillStyle=K.pipeD; ctx.fillRect(x-CE+pw+CE*2-4,botY,4,CH);
+}
+
+/* ════════════════════════════════════════════════
+   PARTICLES
+   ════════════════════════════════════════════════ */
+function spawnFX(x,y,colors,n=12) {
+  for (let i=0;i<n;i++) {
+    const a=Math.random()*Math.PI*2, sp=1.5+Math.random()*4;
+    particles.push({
+      x,y, vx:Math.cos(a)*sp, vy:Math.sin(a)*sp-2,
+      life:1, col:colors[Math.floor(Math.random()*colors.length)],
+      sz:(Math.random()<0.4?2:1)*P
+    });
+  }
+}
+function updateFX() {
+  particles.forEach(p=>{p.x+=p.vx;p.y+=p.vy;p.vy+=0.2;p.life-=0.038;});
+  particles=particles.filter(p=>p.life>0);
+}
+function drawFX() {
+  particles.forEach(p=>{
+    ctx.globalAlpha=p.life;
+    ctx.fillStyle=p.col;
+    ctx.fillRect(Math.round(p.x/P)*P,Math.round(p.y/P)*P,p.sz,p.sz);
+  });
+  ctx.globalAlpha=1;
+}
+
+/* ════════════════════════════════════════════════
+   UI HELPERS
+   ════════════════════════════════════════════════ */
+function pxText(txt,x,y,col,sh,sz=8,align='center') {
+  ctx.save();
+  ctx.font=`${sz}px "Press Start 2P",monospace`;
+  ctx.textAlign=align; ctx.textBaseline='top';
+  if (sh) { ctx.fillStyle=sh; ctx.fillText(txt,x+2,y+2); }
+  ctx.fillStyle=col; ctx.fillText(txt,x,y);
+  ctx.restore();
+}
+function panel(x,y,w,h,fill,border) {
+  ctx.fillStyle=fill; ctx.fillRect(x,y,w,h);
+  ctx.fillStyle=border;
+  ctx.fillRect(x,y,w,4); ctx.fillRect(x,y+h-4,w,4);
+  ctx.fillRect(x,y,4,h); ctx.fillRect(x+w-4,y,4,h);
+}
+function btn(x,y,w,h,label,sz=8) {
+  ctx.fillStyle='#000'; ctx.fillRect(x+4,y+4,w,h);
+  ctx.fillStyle='#220055'; ctx.fillRect(x,y,w,h);
+  ctx.fillStyle='#5500cc'; ctx.fillRect(x,y,w,3); ctx.fillRect(x,y,3,h);
+  ctx.fillStyle='#330077'; ctx.fillRect(x,y+h-3,w,3); ctx.fillRect(x+w-3,y,3,h);
+  pxText(label,x+w/2,y+h/2-sz/2,'#fff','#220044',sz,'center');
+}
+
+/* ── button zones ── */
+let BTN=[];
+function regBtn(x,y,w,h,fn){BTN.push({x,y,w,h,fn});}
+function hitBtns(cx,cy){
+  for(const b of BTN){if(cx>=b.x&&cx<=b.x+b.w&&cy>=b.y&&cy<=b.y+b.h){b.fn();return true;}}
+  return false;
+}
+
+/* ════════════════════════════════════════════════
+   GAME FLOW
+   ════════════════════════════════════════════════ */
+function resetGame(){
+  player.y=280;player.vy=0;player.alive=true;player.wingT=0;
+  pipes=[];particles=[];score=0;frame=0;
+  state='playing';
+  const sc=document.getElementById('sc');
+  sc.style.display='block';sc.textContent='0';
+}
+function goMenu(){
+  state='menu';
+  document.getElementById('sc').style.display='none';
+}
+function die(){
+  if(!player.alive)return;
+  player.alive=false;state='dead';deathTime=Date.now();
+  document.getElementById('sc').style.display='none';
+  spawnFX(player.x,player.y,['#ff3333','#ffcc00','#ff6600','#ffffff','#ff44ff'],22);
+}
+function flap(){
+  if(state==='menu'){resetGame();return;}
+  if(state==='playing'&&player.alive){
+    player.vy=JUMP;
+    spawnFX(player.x-12,player.y+4,[K.wg,K.wg2,'#ffffff'],6);
+  }
+}
+
+/* ── input ── */
+function cpos(e,touch){
+  const r=canvas.getBoundingClientRect(),s=touch?e.changedTouches[0]:e;
+  return{x:(s.clientX-r.left)*(W/r.width),y:(s.clientY-r.top)*(H/r.height)};
+}
+canvas.addEventListener('click',e=>{const p=cpos(e,false);if(!hitBtns(p.x,p.y))flap();});
+canvas.addEventListener('touchstart',e=>{e.preventDefault();const p=cpos(e,true);if(!hitBtns(p.x,p.y))flap();},{passive:false});
+document.addEventListener('keydown',e=>{
+  if(e.code==='Space'||e.code==='ArrowUp'){e.preventDefault();flap();}
+  if(e.code==='Escape'&&state==='dead')goMenu();
+});
+
+/* ════════════════════════════════════════════════
+   SCREENS
+   ════════════════════════════════════════════════ */
+let menuT=0;
+function drawMenu(){
+  menuT+=0.05;
+  drawSky();drawStars();drawClouds();drawGround();
+
+  /* ghost pipes in bg */
+  ctx.globalAlpha=0.15;
+  drawPipe(50,190,370);drawPipe(270,170,355);
+  ctx.globalAlpha=1;
+
+  /* floating character */
+  const fy=340+Math.sin(menuT)*10;
+  const wf=Math.sin(menuT*4)>0?1:0;
+  drawHuman(200,fy,wf,true);
+
+  /* title box */
+  panel(20,52,360,118,'#000014','#ffee00');
+  ctx.fillStyle='#4400aa';
+  ctx.fillRect(24,56,352,4);ctx.fillRect(24,162,352,4);
+  pxText('FLAPPY',200,72,'#ffee00','#663300',26);
+  pxText('HUMAN', 200,112,'#ff44ff','#440055',26);
+
+  /* best */
+  if(best>0){
+    panel(90,186,220,30,'#000020','#ffcc00');
+    pxText('BEST: '+String(best).padStart(4,'0'),200,194,'#ffcc00','#442200',8);
+  }
+
+  /* play btn pulsing */
+  const pulse=1+0.05*Math.sin(menuT*3);
+  ctx.save();ctx.translate(200,408);ctx.scale(pulse,pulse);ctx.translate(-200,-408);
+  btn(105,388,190,44,'> JOGAR! <',10);
+  ctx.restore();
+
+  /* blink hint */
+  if(Math.floor(menuT*2.5)%2===0)
+    pxText('ESPACO  /  CLIQUE',200,448,'#8888ff','#000022',7);
+  pxText('INSERT COIN',200,470,'#ffcc00','#443300',7);
+
+  /* corner pixels */
+  ctx.fillStyle='#4400aa';
+  [[0,0],[W-8,0],[0,H-8],[W-8,H-8]].forEach(([a,b])=>ctx.fillRect(a,b,8,8));
+
+  BTN=[];regBtn(105,388,190,44,resetGame);
+}
+
+function drawDead(){
+  ctx.fillStyle='rgba(0,0,0,0.52)';ctx.fillRect(0,0,W,H);
+  /* glitch lines */
+  for(let i=0;i<4;i++){
+    ctx.fillStyle=`rgba(255,0,255,0.07)`;
+    ctx.fillRect(0,Math.random()*H,W,3);
+  }
+  panel(36,148,328,288,'#00001e','#ff0044');
+  /* title */
+  pxText('GAME', 200,166,'#ff3333','#440000',22);
+  pxText('OVER', 200,196,'#ff3333','#440000',22);
+  /* divider */
+  ctx.fillStyle='#4400cc';ctx.fillRect(48,230,304,4);
+  /* scores */
+  pxText('SCORE',136,246,'#ffffff','#000033',8);
+  pxText(String(score).padStart(4,'0'),284,246,'#ffee00','#442200',8);
+  pxText('BEST ',136,270,'#aaaaff','#000033',8);
+  pxText(String(best).padStart(4,'0'), 284,270,'#ffcc00','#443300',8);
+  ctx.fillStyle='#4400cc';ctx.fillRect(48,296,304,4);
+  /* buttons */
+  btn(52,312,136,44,'JOGAR',9);
+  btn(212,312,136,44,'MENU',9);
+  /* esc hint */
+  pxText('[ESC] = MENU',200,374,'#443366','#000011',6);
+
+  BTN=[];
+  regBtn(52,312,136,44,()=>{if(Date.now()-deathTime>500)resetGame();});
+  regBtn(212,312,136,44,()=>{if(Date.now()-deathTime>500)goMenu();});
+}
+
+/* ════════════════════════════════════════════════
+   MAIN LOOP
+   ════════════════════════════════════════════════ */
+function loop(){
+  requestAnimationFrame(loop);
+  frame++;
+  BTN=[];
+
+  if(state==='menu'){drawMenu();return;}
+
+  /* ── physics ── */
+  if(player.alive){
+    player.vy  += GRAVITY;
+    player.y   += player.vy;
+    /* wing flap: fast when going up, slow when falling */
+    player.wingT += player.vy < 0 ? 0.30 : 0.08;
+
+    /* spawn pipes */
+    if(frame%95===0){
+      const mn=75,mx=H-GAP-75;
+      const th=mn+Math.random()*(mx-mn);
+      pipes.push({x:W+10,topH:th,botY:th+GAP,scored:false});
+    }
+
+    /* move pipes + score */
+    pipes.forEach(p=>{
+      p.x-=PIPE_SPD;
+      if(!p.scored&&p.x+PIPE_W<player.x-HW){
+        p.scored=true;score++;best=Math.max(best,score);
+        document.getElementById('sc').textContent=score;
+        spawnFX(player.x+20,player.y,[K.wg,'#fff','#ff44ff'],10);
+      }
+    });
+    pipes=pipes.filter(p=>p.x+PIPE_W+20>0);
+
+    /* ── collision ── */
+    if(player.y+HH>H-48) die();
+    if(player.y-HH<2)    die();
+
+    const pl=player.x-HW, pr=player.x+HW;
+    const pt=player.y-HH, pb=player.y+HH;
+    pipes.forEach(p=>{
+      const CE=10;
+      /* body */
+      if(pr>p.x+3&&pl<p.x+PIPE_W-3){
+        if(pt<p.topH-CE) die();
+        if(pb>p.botY+CE) die();
+      }
+      /* cap zone */
+      if(pr>p.x-CE+3&&pl<p.x+PIPE_W+CE-3&&!(pr>p.x+3&&pl<p.x+PIPE_W-3)){
+        if(pt<p.topH-CE) die();
+        if(pb>p.botY+CE) die();
+      }
+    });
+  } else {
+    /* dead fall */
+    player.y=Math.min(player.y+5, H-48-HH);
+  }
+
+  updateFX();
+
+  /* ── draw ── */
+  drawSky();drawStars();drawClouds();
+  pipes.forEach(p=>drawPipe(p.x,p.topH,p.botY));
+  drawGround();
+  drawFX();
+
+  const wf = Math.sin(player.wingT)>0 ? 1 : 0;
+  drawHuman(player.x, player.y, wf, player.alive);
+
+  if(state==='dead') drawDead();
+
+  /* corner pixels */
+  ctx.fillStyle='#4400aa';
+  [[0,0],[W-8,0],[0,H-8],[W-8,H-8]].forEach(([a,b])=>ctx.fillRect(a,b,8,8));
+}
+
+loop();
+</script>
+</body>
+</html>
